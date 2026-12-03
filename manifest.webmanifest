@@ -1,0 +1,9 @@
+{
+  "name": "Piano Scale Trainer",
+  "short_name": "Scale Trainer",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f2f2f7",
+  "theme_color": "#f2f2f7"
+}
