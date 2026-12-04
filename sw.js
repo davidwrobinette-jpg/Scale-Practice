@@ -1,5 +1,5 @@
 // Cache-first offline support. Bump CACHE when you change index.html so installed copies update.
-const CACHE = 'scale-trainer-v1';
+const CACHE = 'scale-trainer-v3';
 const FILES = ['./', 'index.html', 'manifest.webmanifest'];
 
 self.addEventListener('install', e =>

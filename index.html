@@ -22,7 +22,7 @@ button,select{font:inherit;border:0;border-radius:12px;padding:12px 16px;backgro
 button.ghost{background:transparent;color:var(--accent);border:1px solid var(--line)}
 select{background:var(--bg);color:var(--text)}
 .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px}
-.rate{display:flex;gap:8px;margin:16px 0 6px}.rate button{flex:1;padding:16px 0;font-size:1.2rem}
+.rate{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin:16px 0 6px}.rate button{padding:16px 0;font-size:1.2rem}
 nav{position:fixed;left:0;right:0;bottom:0;display:flex;background:var(--card);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
 nav button{flex:1;background:none;color:var(--mute);border-radius:0;padding:14px 0}nav button.on{color:var(--accent);font-weight:700}
 .item{margin:4px 4px 4px 0;padding:8px 12px;background:var(--bg);color:var(--text)}.item.on{background:var(--accent);color:#fff}
@@ -34,6 +34,11 @@ nav button{flex:1;background:none;color:var(--mute);border-radius:0;padding:14px
 .chips{display:flex;flex-wrap:wrap;gap:6px}.chip{padding:6px 9px;border-radius:8px;font-size:.85rem;background:var(--line)}
 details{border-top:1px solid var(--line);padding:10px 0}summary{cursor:pointer}
 .warn{color:var(--mute);font-size:.85rem}
+.big{font-size:2rem;font-weight:700}
+.pills{display:flex;gap:8px;margin:14px 0 8px}.pill{flex:1;min-width:0;height:44px;border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:.8rem;border:1px dashed var(--line);color:var(--mute)}.pill.on{background:#2e9e5b;border:0;color:#fff}
+.strip{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:4px;margin:10px 0}.sq{aspect-ratio:1;border-radius:6px;border:1px solid var(--line)}.sq.m{background:#2e9e5b;border-color:#2e9e5b}.sq.p{background:#b8e2c8;border-color:#b8e2c8}.sq.r{border-style:dashed;background:var(--bg)}.sq.c{border:2px solid var(--accent)}.sq.x{opacity:.35}
+.badges{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}.badge{background:var(--bg);border-radius:12px;padding:12px;opacity:.55}.badge.on{opacity:1}.badge b{display:block}.badge span{font-size:.8rem;color:var(--mute)}
+.mark{width:44px;height:44px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-weight:700;background:var(--line);color:var(--mute);margin-bottom:6px}.badge.on .mark{background:var(--accent);color:#fff}
 </style>
 </head>
 <body>
@@ -166,11 +171,16 @@ function scoreHTML(r) {
 
 /* ================================================================
    STORE — append-only results log in localStorage
-   entry: { s: sessionId, t: ISO time, id: requirementId, hand, r: 1–5 | null (skipped) }
+   entry: { s: sessionId, t: ISO time, id: requirementId, hand, r: 1–10 | null (skipped) }
    ================================================================ */
 const Store = {
   KEY: 'scaleTrainer:v1',
-  load() { try { const d = JSON.parse(localStorage.getItem(this.KEY)); return d && Array.isArray(d.log) ? d : { v:1, log:[] }; } catch { return { v:1, log:[] }; } },
+  load() { try { return this.normalise(JSON.parse(localStorage.getItem(this.KEY))); } catch { return this.normalise(null); } },
+  normalise(d) {                                               // ratings were 1–5 before scale:10, so convert older data (and old backups) once
+    const log = Array.isArray(d && d.log) ? d.log : [], old = d && d.scale !== 10;
+    return { v:1, scale:10, log:old ? log.map(e => e.r == null ? e : { ...e, r:e.r*2 }) : log,
+             settings:{ goals:[{ from:'0000-00-00', goal:3 }], rest:[], badges:{}, ...(d && d.settings) } };
+  },
   save(db) { try { localStorage.setItem(this.KEY, JSON.stringify(db)); } catch (e) { alert('Could not save results: ' + e.message); } },
   add(db, entry) { db.log.push(entry); this.save(db); }
 };
@@ -196,7 +206,7 @@ const Engine = {
   },
   priority(s) {                                                // higher = needs practice sooner
     if (!s) return 12;
-    return (5 - s.avg)*2 + Math.min((Date.now() - new Date(s.t)) / 864e5, 21)*0.25;
+    return (10 - s.avg) + Math.min((Date.now() - new Date(s.t)) / 864e5, 21)*0.25;
   },
   recommend(reqs, stats, k) {
     return reqs.map(r => ({ r, p:this.priority(stats[r.id]) })).sort((a,b) => b.p - a.p).slice(0,k).map(x => x.r);
@@ -220,11 +230,49 @@ const Engine = {
 };
 
 /* ================================================================
+   STREAK — weekly-goal streaks, derived from the log + db.settings
+   settings: { goals:[{from:'YYYY-MM-DD' (a Monday), goal}], rest:[weekStart…], badges:{id: ISO date} }
+   A practice = a session with >= MIN_RATED rated items; one counts per day. Weeks run Mon–Sun.
+   ================================================================ */
+const Streak = {
+  MIN_RATED: 5,
+  ymd: d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`,
+  parse: s => { const [y,m,d] = s.split('-').map(Number); return new Date(y, m-1, d); },
+  weekStart(d) { const x = new Date(d.getFullYear(), d.getMonth(), d.getDate()); x.setDate(x.getDate() - (x.getDay()+6)%7); return x; },
+  weekKey(d) { return this.ymd(this.weekStart(d)); },
+  nextWeekKey(now = new Date()) { const x = this.weekStart(now); x.setDate(x.getDate()+7); return this.ymd(x); },
+  practiceDays(log) {
+    const n = {}; log.forEach(e => { if (e.r != null) n[e.s] = (n[e.s] || 0) + 1; });
+    return [...new Set(Object.keys(n).filter(s => n[s] >= this.MIN_RATED).map(s => this.ymd(new Date(s))))].sort();
+  },
+  goalFor(st, wk) { let g = 3; st.goals.forEach(x => { if (x.from <= wk) g = x.goal; }); return g; },
+  evaluate(db, now = new Date()) {                             // → {weeks[], cur, best, total}; last week = this week
+    const days = this.practiceDays(db.log), thisWk = this.weekKey(now), by = {};
+    days.forEach(d => { const k = this.weekKey(this.parse(d)); (by[k] = by[k] || []).push(d); });
+    const weeks = []; let streak = 0, best = 0;
+    for (let w = this.parse(days.length ? this.weekKey(this.parse(days[0])) : thisWk); this.ymd(w) <= thisWk; w.setDate(w.getDate() + 7)) {
+      const k = this.ymd(w), d = by[k] || [], goal = this.goalFor(db.settings, k), met = d.length >= goal, rest = db.settings.rest.includes(k);
+      weeks.push({ k, n:d.length, days:d, goal, met, rest });
+      if (met) best = Math.max(best, ++streak); else if (!rest && k !== thisWk) streak = 0;   // rest and in-progress weeks never break a streak
+    }
+    return { weeks, cur:streak, best, total:days.length };
+  }
+};
+
+const BADGES = [
+  { id:'wk4',  mark:'4',  name:'4 weeks in a row',  desc:'Hit your weekly goal 4 weeks running.',  test:c => c.best >= 4 },
+  { id:'wk8',  mark:'8',  name:'8 weeks in a row',  desc:'Hit your weekly goal 8 weeks running.',  test:c => c.best >= 8 },
+  { id:'wk12', mark:'12', name:'12 weeks in a row', desc:'Hit your weekly goal 12 weeks running.', test:c => c.best >= 12 },
+  { id:'cover',  mark:'✓', name:'Covered every item',  desc:'Practise every requirement at least once.', prog:c => `${c.covered} of ${c.total}`, test:c => c.covered >= c.total },
+  { id:'master', mark:'★', name:'Mastered every item', desc:'Every requirement averaging 8 or more, rated at least twice.', prog:c => `${c.mastered} of ${c.total}`, test:c => c.mastered >= c.total }
+];
+
+/* ================================================================
    UI
    ================================================================ */
 const REQS = buildRequirements(SYLLABUS), BY_ID = Object.fromEntries(REQS.map(r => [r.id, r]));
 const app = document.getElementById('app');
-const state = { tab:'practice', size:10, sess:null, libSel:null };
+const state = { tab:'practice', size:10, sess:null, libSel:null, goalOpen:false };
 let db = Store.load();
 
 const fmtDate = iso => new Date(iso).toLocaleString(undefined, { dateStyle:'medium', timeStyle:'short' });
@@ -232,13 +280,55 @@ const cap = s => s[0].toUpperCase() + s.slice(1);
 const spec = r => cap([r.art, r.oct + ' octaves', r.note].filter(Boolean).join(', ')) + '. From memory, no pedal.';
 const fmt1 = n => n.toFixed(1);
 
+function streakCard() {
+  const s = Streak.evaluate(db), w = s.weeks[s.weeks.length-1], goal = w.goal, shown = db.settings.goals[db.settings.goals.length-1].goal;
+  const day = i => Streak.parse(w.days[i]).toLocaleDateString(undefined, { weekday:'short' });
+  const pills = Array.from({ length:goal }, (_, i) => `<div class="pill ${i < w.n ? 'on' : ''}">${i < w.n ? day(i) : ''}</div>`).join('');
+  const msg = w.met ? 'Weekly goal met. Anything extra is a bonus.' : w.rest ? 'Rest week. Your streak is safe.' : `${goal - w.n} more to go. You have until Sunday.`;
+  const nextMon = Streak.parse(Streak.nextWeekKey()).toLocaleDateString(undefined, { day:'numeric', month:'short' });
+  const panel = !state.goalOpen ? '' : `<div style="border-top:1px solid var(--line);margin-top:14px;padding-top:12px">
+    <div class="row" style="margin:0"><span>Practices per week</span><button class="ghost" data-act="goal" data-d="-1" aria-label="Fewer">−</button><b>${shown}</b><button class="ghost" data-act="goal" data-d="1" aria-label="More">+</button></div>
+    ${shown !== goal ? `<p class="meta">Changes to ${shown} a week from Monday ${nextMon}.</p>` : ''}
+    <div class="row"><button class="ghost" data-act="rest">${w.rest ? 'End rest week' : 'Take a rest week'}</button></div>
+    <p class="meta">Rest weeks never break your streak.</p></div>`;
+  return `<div class="card"><div class="row" style="justify-content:space-between;margin:0"><div>
+    ${s.cur ? `<span class="big">${s.cur}</span> week${s.cur > 1 ? 's' : ''} in a row` : '<span class="big">Start your streak</span>'}
+    <p class="meta">Goal: ${goal} practice${goal > 1 ? 's' : ''} a week${w.rest ? ', resting' : ''}</p></div>
+    <button class="ghost" data-act="toggleGoal" aria-label="Streak settings">⚙︎</button></div>
+    <div class="pills">${pills}</div><p style="margin:0">${msg}</p>${panel}</div>`;
+}
+function streakStrip() {
+  const s = Streak.evaluate(db), ws = s.weeks.slice(-12), cells = Array(12 - ws.length).fill(null).concat(ws);
+  const cls = (w, i) => !w ? 'x' : w.met ? 'm' : w.rest ? 'r' : i === 11 ? 'c' : w.n ? 'p' : 'e';
+  const tip = w => !w ? '' : `Week of ${Streak.parse(w.k).toLocaleDateString(undefined, { day:'numeric', month:'short' })}: ${w.n} of ${w.goal}${w.rest ? ' (rest week)' : ''}`;
+  return `<div class="card"><h2>Last 12 weeks</h2><div class="strip" role="img" aria-label="Weekly goal history">${cells.map((w, i) => `<span class="sq ${cls(w, i)}" title="${tip(w)}"></span>`).join('')}</div>
+    <p class="meta">Solid green: goal met. Pale green: some practice. Dashed: rest week. Outlined: this week.</p>
+    <div class="tiles" style="grid-template-columns:1fr 1fr;margin-top:12px"><div class="tile"><b>${s.best}</b>best streak (weeks)</div><div class="tile"><b>${s.total}</b>practice days</div></div></div>`;
+}
+function badgeContext() {
+  const st = Engine.stats(db.log);
+  return { best:Streak.evaluate(db).best, total:REQS.length, covered:REQS.filter(r => st[r.id]).length,
+           mastered:REQS.filter(r => st[r.id] && st[r.id].n >= 2 && st[r.id].avg >= 8).length };
+}
+function awardBadges() {                                       // badges are kept once earned
+  const ctx = badgeContext(), fresh = BADGES.filter(b => !db.settings.badges[b.id] && b.test(ctx));
+  fresh.forEach(b => { db.settings.badges[b.id] = new Date().toISOString(); });
+  if (fresh.length) Store.save(db);
+  return fresh;
+}
+function badgesCard() {
+  const ctx = badgeContext(), got = db.settings.badges;
+  return `<div class="card"><h2>Badges</h2><div class="badges">${BADGES.map(b => `<div class="badge ${got[b.id] ? 'on' : ''}"><div class="mark">${b.mark}</div><b>${b.name}</b>
+    <span>${got[b.id] ? 'Earned ' + new Date(got[b.id]).toLocaleDateString(undefined, { day:'numeric', month:'short', year:'numeric' }) : b.desc + (b.prog ? ' (' + b.prog(ctx) + ')' : '')}</span></div>`).join('')}</div></div>`;
+}
+
 function practiceHome() {
   const stats = Engine.stats(db.log);
   const focus = Engine.recommend(REQS, stats, 5).map(r => {
     const s = stats[r.id];
-    return `<p class="meta"><b style="color:var(--text)">${r.label}: ${r.name}</b> — ${s ? `average ${fmt1(s.avg)}/5` : 'not practised yet'}</p>`;
+    return `<p class="meta"><b style="color:var(--text)">${r.label}: ${r.name}</b> — ${s ? `average ${fmt1(s.avg)}/10` : 'not practised yet'}</p>`;
   }).join('');
-  return `<div class="card"><h1>Practice</h1><p class="meta">A mixed session: every type of requirement appears, weighted towards what you need most.</p>
+  return streakCard() + `<div class="card"><h1>Practice</h1><p class="meta">A mixed session: every type of requirement appears, weighted towards what you need most.</p>
     <div class="row"><select id="size">${[6,8,10,14].map(n => `<option value="${n}" ${n === state.size ? 'selected' : ''}>${n} items</option>`).join('')}</select>
     <button data-act="start">Start session</button></div></div>
     <div class="card"><h2>Needs attention</h2>${focus}</div>`;
@@ -248,14 +338,17 @@ function practiceCard() {
   return `<div class="card"><p class="meta">${i + 1} of ${cards.length}, ${r.label}</p><h1>${r.name}</h1>
     <p class="ask">${c.hand}</p><p class="meta">${spec(r)}</p>
     ${reveal ? scoreHTML(r) : `<div class="row"><button class="ghost" data-act="reveal">Show score and fingering</button></div>`}
-    <div class="rate">${[1,2,3,4,5].map(n => `<button data-act="rate" data-r="${n}">${n}</button>`).join('')}</div>
-    <p class="meta">1 = struggled, 5 = secure</p>
+    <div class="rate">${range(10).map(i => `<button data-act="rate" data-r="${i+1}">${i+1}</button>`).join('')}</div>
+    <p class="meta">1 = struggled, 10 = secure</p>
     <div class="row"><button class="ghost" data-act="skip">Skip</button><button class="ghost" data-act="end">End session</button></div></div>`;
 }
 function practiceDone() {
   const entries = db.log.filter(e => e.s === state.sess.id), rated = entries.filter(e => e.r != null);
   const avg = rated.length ? fmt1(rated.reduce((s,e) => s + e.r, 0)/rated.length) : '–';
-  return `<div class="card"><h1>Session complete</h1><p class="ask">Average ${avg} / 5 over ${rated.length} items</p>
+  const sk = Streak.evaluate(db), wk = sk.weeks[sk.weeks.length-1];
+  const weekLine = (wk.met ? 'Weekly goal met. Anything extra is a bonus.' : `Practice ${wk.n} of ${wk.goal} this week.`) + (rated.length < Streak.MIN_RATED ? ` A practice counts once you've rated ${Streak.MIN_RATED} items.` : '');
+  const newBadges = (state.sess.newBadges || []).map(b => `<p class="ask">New badge: ${b.name}</p>`).join('');
+  return `<div class="card"><h1>Session complete</h1><p class="ask">Average ${avg} / 10 over ${rated.length} items</p>${newBadges}<p class="meta">${weekLine}</p>
     ${entries.map(e => `<p class="meta">${BY_ID[e.id].name} (${BY_ID[e.id].label}): ${e.r ?? 'skipped'}</p>`).join('')}
     <div class="row"><button data-act="home">Back to practice</button></div></div>`;
 }
@@ -267,7 +360,7 @@ function libraryView() {
 }
 function sparkline(vals) {
   if (vals.length < 2) return '<p class="meta">Complete two sessions to see a trend.</p>';
-  const W = 320, H = 70, pts = vals.map((v,i) => `${(i/(vals.length-1))*W},${H - ((v-1)/4)*(H-8) - 4}`).join(' ');
+  const W = 320, H = 70, pts = vals.map((v,i) => `${(i/(vals.length-1))*W},${H - ((v-1)/9)*(H-8) - 4}`).join(' ');
   return `<svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}" role="img" aria-label="Session averages"><polyline points="${pts}" fill="none" stroke="var(--accent)" stroke-width="2.5"/></svg>`;
 }
 function progressView() {
@@ -275,14 +368,14 @@ function progressView() {
   const overall = covered.length ? fmt1(covered.reduce((s,r) => s + stats[r.id].avg, 0)/covered.length) : '–';
   const trend = sessions.filter(s => s.avg != null).slice(0,20).reverse().map(s => s.avg);
   const chips = REQS.map(r => { const s = stats[r.id];
-    return `<span class="chip" title="${r.label}" style="${s ? `background:hsl(${(s.avg-1)/4*120} 65% 62%);color:#111` : ''}">${r.name}</span>`; }).join('');
+    return `<span class="chip" title="${r.label}" style="${s ? `background:hsl(${(s.avg-1)/9*120} 65% 62%);color:#111` : ''}">${r.name}</span>`; }).join('');
   const archive = sessions.length ? sessions.map(s => `<details><summary>${fmtDate(s.id)}: ${s.entries.length} items, average ${s.avg == null ? '–' : fmt1(s.avg)}</summary>
       ${s.entries.map(e => `<p class="meta">${BY_ID[e.id].name} (${BY_ID[e.id].label}, ${e.hand}): ${e.r ?? 'skipped'}</p>`).join('')}
       <div class="row"><button class="ghost" data-act="delSession" data-id="${s.id}">Delete session</button></div></details>`).join('')
     : '<p class="meta">No sessions yet. Finish a practice session and it will appear here.</p>';
   return `<div class="card"><h1>Progress</h1><div class="tiles">
       <div class="tile"><b>${sessions.length}</b>sessions</div><div class="tile"><b>${covered.length}/${REQS.length}</b>covered</div><div class="tile"><b>${overall}</b>average</div></div></div>
-    <div class="card"><h2>Session averages</h2>${sparkline(trend)}</div>
+    ${streakStrip()}${badgesCard()}<div class="card"><h2>Session averages</h2>${sparkline(trend)}</div>
     <div class="card"><h2>Coverage</h2><div class="chips">${chips}</div><p class="meta">Green = secure, red = needs work, grey = not practised yet.</p></div>
     <div class="card"><h2>Archive</h2>${archive}</div>
     <div class="card"><h2>Backup</h2><p class="meta">Data stays on this device. Export a copy now and then.</p>
@@ -290,7 +383,8 @@ function progressView() {
 }
 const views = { practice: () => !state.sess ? practiceHome() : state.sess.done ? practiceDone() : practiceCard(), library: libraryView, progress: progressView };
 
-function advance() { const s = state.sess; s.i++; s.reveal = false; if (s.i >= s.cards.length) s.done = true; }
+function finish() { state.sess.done = true; state.sess.newBadges = awardBadges(); }
+function advance() { const s = state.sess; s.i++; s.reveal = false; if (s.i >= s.cards.length) finish(); }
 function logCard(r) { const s = state.sess, c = s.cards[s.i]; Store.add(db, { s:s.id, t:new Date().toISOString(), id:c.req.id, hand:c.hand, r }); advance(); }
 
 const actions = {
@@ -298,8 +392,18 @@ const actions = {
   reveal: () => { state.sess.reveal = true; },
   rate: d => logCard(+d.r),
   skip: () => logCard(null),
-  end: () => { state.sess.done = true; },
+  end: finish,
   home: () => { state.sess = null; },
+  toggleGoal: () => { state.goalOpen = !state.goalOpen; },
+  goal: d => {                                                 // applies next Monday, or now if nothing is logged yet
+    const st = db.settings, shown = st.goals[st.goals.length-1].goal, g = Math.min(7, Math.max(1, shown + +d.d));
+    const from = Streak.practiceDays(db.log).length ? Streak.nextWeekKey() : Streak.weekKey(new Date());
+    st.goals = st.goals.filter(x => x.from < from).concat({ from, goal:g }); Store.save(db);
+  },
+  rest: () => {
+    const k = Streak.weekKey(new Date()), r = db.settings.rest;
+    db.settings.rest = r.includes(k) ? r.filter(x => x !== k) : [...r, k]; Store.save(db);
+  },
   openLib: d => { state.libSel = d.id; window.scrollTo(0,0); },
   delSession: d => { if (confirm('Delete this session?')) { db.log = db.log.filter(e => e.s !== d.id); Store.save(db); } },
   export: async () => {
@@ -308,7 +412,7 @@ const actions = {
   },
   import: () => {
     const json = prompt('Paste a backup to replace your current data:'); if (!json) return;
-    try { const d = JSON.parse(json); if (!Array.isArray(d.log)) throw 0; db = d; Store.save(db); } catch { alert('That is not a valid backup.'); }
+    try { const d = JSON.parse(json); if (!Array.isArray(d.log)) throw 0; db = Store.normalise(d); Store.save(db); } catch { alert('That is not a valid backup.'); }
   }
 };
 
@@ -322,6 +426,7 @@ document.addEventListener('click', e => {
   render();
 });
 document.addEventListener('change', e => { if (e.target.id === 'size') state.size = +e.target.value; });
+awardBadges();
 render();
 if ('serviceWorker' in navigator) addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
 </script>
